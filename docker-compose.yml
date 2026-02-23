@@ -1,0 +1,86 @@
+version: "3.8"
+
+services:
+  narrator-engine:
+    build:
+      context: .
+      target: narrator-engine
+    container_name: narrator-engine
+    volumes:
+      - ./data:/data
+    environment:
+      - LOG_LEVEL=INFO
+    restart: unless-stopped
+
+  timeline-store:
+    image: python:3.11-slim
+    container_name: timeline-store
+    volumes:
+      - timeline-data:/store
+    command: >
+      python -c "
+      import http.server, json, os, sys;
+      store_dir = '/store';
+      os.makedirs(store_dir, exist_ok=True);
+
+      class H(http.server.BaseHTTPRequestHandler):
+          def do_GET(self):
+              if self.path == '/health':
+                  self.send_response(200);
+                  self.send_header('Content-Type', 'application/json');
+                  self.end_headers();
+                  self.wfile.write(json.dumps({'status': 'healthy'}).encode())
+              elif self.path.startswith('/timelines/'):
+                  name = self.path.split('/')[-1];
+                  fp = os.path.join(store_dir, name + '.json');
+                  if os.path.exists(fp):
+                      self.send_response(200);
+                      self.send_header('Content-Type', 'application/json');
+                      self.end_headers();
+                      self.wfile.write(open(fp, 'rb').read())
+                  else:
+                      self.send_response(404);
+                      self.end_headers()
+              else:
+                  self.send_response(404);
+                  self.end_headers()
+          def do_POST(self):
+              if self.path.startswith('/timelines/'):
+                  name = self.path.split('/')[-1];
+                  fp = os.path.join(store_dir, name + '.json');
+                  length = int(self.headers.get('Content-Length', 0));
+                  body = self.rfile.read(length);
+                  open(fp, 'wb').write(body);
+                  self.send_response(201);
+                  self.end_headers()
+              else:
+                  self.send_response(404);
+                  self.end_headers()
+          def log_message(self, fmt, *args):
+              sys.stderr.write('[store] %s\n' % (fmt % args))
+
+      s = http.server.HTTPServer(('0.0.0.0', 8081), H);
+      sys.stderr.write('Timeline store on port 8081\n');
+      s.serve_forever()
+      "
+    ports:
+      - "8081:8081"
+    restart: unless-stopped
+
+  api:
+    build:
+      context: .
+      target: api
+    container_name: narrator-api
+    ports:
+      - "8080:8080"
+    depends_on:
+      - narrator-engine
+      - timeline-store
+    environment:
+      - TIMELINE_STORE_URL=http://timeline-store:8081
+      - LOG_LEVEL=INFO
+    restart: unless-stopped
+
+volumes:
+  timeline-data:
